@@ -1,0 +1,299 @@
+# app/services/actions.py
+
+from typing import Any, Dict, List, Optional
+import json
+import httpx
+
+from ..model import Task, Step
+from . import qubic_client
+
+
+# --- AI / Planning logic -----------------------------------------------------
+
+
+def handle_ai_plan(task: Task, step: Step) -> Dict[str, Any]:
+    """
+    Use oracle data + target allocation to compute rebalance trades.
+
+    Flow:
+      1. Find previous QUBIC_ORACLE step and parse its result.
+      2. Read portfolio_value + current_allocations from oracle data.
+      3. Read target_allocation from this step's params.
+      4. Compute buy/sell amounts for each asset.
+      5. Inject trade_actions into the next QUBIC_TX step's params.
+      6. Return a JSON-serializable summary of the rebalance plan.
+    """
+    goal = step.params.get("goal", task.goal)
+
+    # 1) Locate previous QUBIC_ORACLE step
+    oracle_step: Optional[Step] = None
+    current_index: Optional[int] = None
+
+    for i, s in enumerate(task.steps):
+        if s.id == step.id:
+            current_index = i
+            break
+
+    if current_index is not None:
+        for j in range(current_index - 1, -1, -1):
+            prev = task.steps[j]
+            if str(prev.type) == "QUBIC_ORACLE":
+                oracle_step = prev
+                break
+
+    if oracle_step is None or not oracle_step.result:
+        return {
+            "goal": goal,
+            "note": "No oracle data found, skipping rebalance calculation.",
+        }
+
+    # 2) Parse oracle result
+    try:
+        oracle_data = json.loads(oracle_step.result)
+    except Exception as e:
+        return {
+            "goal": goal,
+            "note": f"Failed to parse oracle result: {e}",
+        }
+
+    portfolio_value = float(oracle_data.get("portfolio_value", 0.0))
+    current_allocations = oracle_data.get("current_allocations", {})
+
+    # 3) Target allocation from this step
+    target_allocation = step.params.get("target_allocation", {})
+
+    if not target_allocation or portfolio_value <= 0:
+        return {
+            "goal": goal,
+            "note": "Missing target allocation or portfolio value; no rebalance performed.",
+            "oracle_data": oracle_data,
+        }
+
+    # 4) Compute trade deltas per asset
+    trade_actions: List[Dict[str, Any]] = []
+    for asset, target_ratio in target_allocation.items():
+        current_ratio = float(current_allocations.get(asset, 0.0))
+
+        current_amount = current_ratio * portfolio_value
+        target_amount = float(target_ratio) * portfolio_value
+        delta = target_amount - current_amount  # positive = buy, negative = sell
+
+        if abs(delta) < 1e-6:
+            continue
+
+        action = "buy" if delta > 0 else "sell"
+        trade_actions.append(
+            {
+                "asset": asset,
+                "action": action,
+                "amount": abs(delta),
+            }
+        )
+
+    # 5) Inject into next QUBIC_TX step
+    tx_step: Optional[Step] = None
+    if current_index is not None and current_index + 1 < len(task.steps):
+        candidate = task.steps[current_index + 1]
+        if str(candidate.type) == "QUBIC_TX":
+            tx_step = candidate
+
+    if tx_step:
+        if tx_step.params is None:
+            tx_step.params = {}
+        tx_step.params["trade_actions"] = trade_actions
+
+    # 6) Return summary
+    return {
+        "goal": goal,
+        "portfolio_value": portfolio_value,
+        "current_allocations": current_allocations,
+        "target_allocation": target_allocation,
+        "trade_actions": trade_actions,
+        "oracle_data_raw": oracle_data,
+    }
+
+
+# --- Qubic Oracle / On-chain data --------------------------------------------
+
+
+def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
+    """
+    Fetch real wallet data from Qubic RPC and derive a simple portfolio view.
+
+    - If step.params has `identity` or `wallet_address`, use that.
+    - Otherwise fall back to QUBIC_WALLET_IDENTITY from env.
+    - We then:
+        * keep the raw RPC response
+        * try to compute a numeric total "portfolio_value"
+        * derive "current_allocations" as percentages per asset/key
+    """
+    # 1) Read identity from step if provided
+    identity_from_step = (
+        step.params.get("identity")
+        or step.params.get("wallet_address")
+    )
+
+    # ignore placeholders like "<your_wallet_address>"
+    if isinstance(identity_from_step, str) and "<" in identity_from_step:
+        identity_from_step = None
+
+    # 2) Fetch from RPC (this is REAL data)
+    wallet_info = qubic_client.get_wallet_balance(identity_from_step)
+
+    # 3) Derive portfolio_value + allocations from wallet_info["balance"]
+    balance_raw = wallet_info.get("balance")
+
+    portfolio_value: float = 0.0
+    allocations: Dict[str, float] = {}
+
+    # Case A: balance_raw is a single number (e.g., total QUBIC)
+    if isinstance(balance_raw, (int, float, str)):
+        try:
+            portfolio_value = float(balance_raw)
+            if portfolio_value > 0:
+                allocations = {"QUBIC": 1.0}
+        except Exception:
+            # can't parse, leave as 0 with empty allocations
+            pass
+
+    # Case B: balance_raw is a dict (e.g., multiple assets/fields)
+    elif isinstance(balance_raw, dict):
+        numeric_map: Dict[str, float] = {}
+        for key, val in balance_raw.items():
+            try:
+                numeric_map[key] = float(val)
+            except Exception:
+                continue
+
+        total = sum(numeric_map.values())
+        if total > 0:
+            portfolio_value = total
+            allocations = {k: v / total for k, v in numeric_map.items()}
+
+    # 4) Build response object
+    data: Dict[str, Any] = {
+        "wallet": wallet_info,                # 🔥 real on-chain info
+        "portfolio_value": portfolio_value,   # derived numeric total (if we could)
+        "current_allocations": allocations,   # per-key weights (0–1)
+        "assets": list(allocations.keys()) or step.params.get("assets", []),
+    }
+
+    return data
+
+
+# --- Qubic TX / CLI or SDK ---------------------------------------------------
+
+
+def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
+    """
+    Qubic TX execution.
+
+    Two modes:
+
+      1) Simple transfer (REAL TX):
+            params = { "destination": "<IDENTITY>", "amount": 1000 }
+         -> sends QU from the agent wallet using QubiPy.
+
+      2) Rebalance trades (SIMULATION):
+            params = { "trade_actions": [ {asset, action, amount}, ... ] }
+         -> still simulated (no real DEX integration yet).
+    """
+
+    # ----- Mode 1: simple transfer (REAL TX) -----
+    destination = step.params.get("destination")
+    amount = step.params.get("amount")
+
+    if destination is not None and amount is not None:
+        try:
+            amount_int = int(amount)
+        except (TypeError, ValueError):
+            return {
+                "ok": False,
+                "mode": "TRANSFER",
+                "error": f"Invalid 'amount' for QUBIC_TX: {amount}",
+            }
+
+        send_result = qubic_client.send_qu_to_identity(destination, amount_int)
+
+        # Wrap with some additional metadata
+        return {
+            "mode": "TRANSFER",
+            "destination": destination,
+            "amount": amount_int,
+            **send_result,
+        }
+
+    # ----- Mode 2: rebalance trades (SIMULATION) -----
+    trade_actions = step.params.get("trade_actions", [])
+    if trade_actions:
+        summaries = []
+        for action in trade_actions:
+            asset = action.get("asset")
+            side = action.get("action")
+            amt = float(action.get("amount", 0.0))
+            summaries.append(f"{side} {amt:.4f} of {asset}")
+
+        return {
+            "mode": "REBALANCE_SIMULATED",
+            "simulated": True,
+            "executed_trades": trade_actions,
+            "summary": summaries,
+        }
+
+    # ----- Fallback if no recognizable params -----
+    return {
+        "ok": False,
+        "error": "QUBIC_TX step has neither (destination, amount) nor trade_actions.",
+        "params": step.params,
+    }
+
+
+# --- HTTP triggers (Make / n8n / webhooks) -----------------------------------
+
+
+
+
+def handle_http_request(task: Task, step: Step) -> Dict[str, Any]:
+    url = step.params.get("url")
+    method = step.params.get("method", "POST").upper()
+    payload = step.params.get("payload", {"goal": task.goal, "task_id": task.id})
+
+    if not url:
+        return {
+            "note": "HTTP_REQUEST skipped: no 'url' provided in step.params",
+            "method": method,
+            "payload": payload,
+        }
+
+    with httpx.Client(timeout=10.0) as client:
+        if method == "GET":
+            resp = client.get(url, params=payload)
+        else:
+            resp = client.post(url, json=payload)
+
+    return {
+        "url": url,
+        "method": method,
+        "status_code": resp.status_code,
+    }
+
+
+# --- LOG ONLY -----------------------------------------------------------------
+
+
+def handle_log_only(task: Task, step: Step) -> Dict[str, Any]:
+    return {
+        "note": f"Log-only step executed for goal: {task.goal}",
+        "params": step.params,
+    }
+
+
+# --- CUSTOM -------------------------------------------------------------------
+
+
+def handle_custom(task: Task, step: Step) -> Dict[str, Any]:
+    return {
+        "note": "Custom handler executed",
+        "step_description": step.description,
+        "params": step.params,
+    }

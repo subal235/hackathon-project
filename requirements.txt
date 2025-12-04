@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+SQLAlchemy
+psycopg2-binary
+httpx
+
+
+# NEW:
+langgraph
+langchain
+langchain-openai
+typing_extensions
+openai

@@ -1,0 +1,63 @@
+from enum import Enum
+from datetime import datetime
+from typing import List, Optional, Dict, Any
+from pydantic import BaseModel, Field, ConfigDict
+
+
+# what kind of action it is (AI/Qubic/HTTP/etc.)
+class StepType(str, Enum):
+    AI_PLAN = "AI_PLAN"             # LangGraph / Ollama reasoning
+    QUBIC_ORACLE = "QUBIC_ORACLE"   # Fetch on-chain / oracle data
+    QUBIC_TX = "QUBIC_TX"           # Send tx via Qubic CLI / SDK
+    HTTP_REQUEST = "HTTP_REQUEST"   # Call Make/n8n, webhooks, APIs
+    LOG_ONLY = "LOG_ONLY"           # Internal bookkeeping / log
+    CUSTOM = "CUSTOM"               # For future extension
+
+
+class StepStatus(str, Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+class TaskStatus(str, Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
+class Step(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    description: str
+    type: StepType = StepType.LOG_ONLY
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+    status: StepStatus = StepStatus.PENDING
+    result: Optional[str] = None
+    error: Optional[str] = None
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+
+class Task(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    goal: str
+    status: TaskStatus = TaskStatus.PENDING
+    steps: List[Step] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+    logs: List[str] = Field(default_factory=list)
+
+
+class CreateTaskRequest(BaseModel):
+    goal: str
+
+
+class TaskResponse(Task):
+    pass

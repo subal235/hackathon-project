@@ -1,0 +1,86 @@
+from datetime import datetime
+from typing import List
+import json  # 👈 add this
+
+from ..model import Task, Step, TaskStatus, StepStatus, StepType
+from . import actions
+from . import ai_planner
+
+
+def plan_steps_for_goal(goal: str) -> List[Step]:
+    plan_dicts = ai_planner.generate_plan_from_goal(goal)
+    steps = ai_planner.build_steps_from_plan(plan_dicts)
+    return steps
+
+
+def append_log(task: Task, message: str) -> None:
+    timestamp = datetime.utcnow().isoformat()
+    entry = f"[{timestamp}] {message}"
+    task.logs.append(entry)
+
+
+def execute_step(task: Task, step: Step) -> Step:
+    step.started_at = datetime.utcnow()
+    step.status = StepStatus.RUNNING
+    append_log(task, f"Started step ({step.type}): {step.description}")
+
+    try:
+        # Call the right handler
+        if step.type == StepType.AI_PLAN:
+            result = actions.handle_ai_plan(task, step)
+
+        elif step.type == StepType.QUBIC_ORACLE:
+            result = actions.handle_qubic_oracle(task, step)
+
+        elif step.type == StepType.QUBIC_TX:
+            result = actions.handle_qubic_tx(task, step)
+
+        elif step.type == StepType.HTTP_REQUEST:
+            result = actions.handle_http_request(task, step)
+
+        elif step.type == StepType.LOG_ONLY:
+            result = actions.handle_log_only(task, step)
+
+        else:
+            result = actions.handle_custom(task, step)
+
+        # Normalize: dict/list → JSON, else → string
+        if isinstance(result, (dict, list)):
+            step.result = json.dumps(result)
+        else:
+            step.result = str(result)
+
+        step.status = StepStatus.COMPLETED
+        append_log(task, f"Completed step: {step.description}")
+
+    except Exception as e:
+        step.status = StepStatus.FAILED
+        step.error = str(e)
+        append_log(task, f"Failed step: {step.description} | error={e}")
+
+    step.finished_at = datetime.utcnow()
+    return step
+
+
+def run_task(task: Task) -> Task:
+    """
+    Execute all steps in a task sequentially.
+    Stops on first failure.
+    """
+    append_log(task, f"Starting execution for goal: {task.goal}")
+    task.status = TaskStatus.RUNNING
+    task.updated_at = datetime.utcnow()
+
+    for i, step in enumerate(task.steps):
+        step = execute_step(task, step)
+        task.steps[i] = step
+        task.updated_at = datetime.utcnow()
+        if step.status == StepStatus.FAILED:
+            task.status = TaskStatus.FAILED
+            append_log(task, "Stopping task due to step failure.")
+            return task
+
+    task.status = TaskStatus.COMPLETED
+    append_log(task, "Task completed successfully.")
+    task.updated_at = datetime.utcnow()
+    return task
