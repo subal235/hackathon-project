@@ -63,8 +63,8 @@ async def ask_advisor(
     # Use provided wallet or fall back to environment variable
     wallet_identity = request.wallet_identity or settings.qubic_wallet_identity
     
-    # Get wallet context
-    wallet_context = advisor.get_wallet_context(wallet_identity) if wallet_identity else {}
+    # Get wallet context (includes VIRTUAL balance)
+    wallet_context = advisor.get_wallet_context(wallet_identity, db, current_user) if wallet_identity else {}
     
     # Get user activity context
     user_context = advisor.get_user_activity_context(db, current_user)
@@ -160,7 +160,7 @@ class QuickAdviceRequest(BaseModel):
     
 
 @router.post("/quick")
-def get_quick_advice(
+async def get_quick_advice(
     request: QuickAdviceRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -175,6 +175,9 @@ def get_quick_advice(
     - strategy: "Suggest a DeFi strategy"
     """
     
+    # Import market data service
+    from ..services import market_data
+    
     questions = {
         "send_qu": f"Can I safely send {request.amount or 500} QU right now? What's my balance after that?",
         "balance_check": "What's my current balance and how does it compare to my recent activity?",
@@ -188,10 +191,18 @@ def get_quick_advice(
     wallet_context = advisor.get_wallet_context(wallet_identity) if wallet_identity else {}
     user_context = advisor.get_user_activity_context(db, current_user)
     
+    # Get user preferences
+    user_prefs = current_user.preferences if current_user.preferences else {}
+    
+    # Get LIVE market data
+    live_market_data = await market_data.get_comprehensive_market_data()
+    
     result = advisor.get_llm_advice(
         question,
         wallet_context,
         user_context,
+        user_prefs,
+        live_market_data,
         wallet_identity
     )
     

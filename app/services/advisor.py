@@ -21,14 +21,38 @@ from ..model import Task
 from sqlalchemy.orm import Session
 
 
-def get_wallet_context(wallet_identity: str) -> Dict[str, Any]:
-    """Get comprehensive wallet context for advice"""
+def get_wallet_context(wallet_identity: str, db: Session = None, user: User = None) -> Dict[str, Any]:
+    """
+    Get comprehensive wallet context for advice.
+    
+    Now includes both:
+    - Virtual balance (from database)
+    - On-chain balance (from Qubic RPC)
+    """
+    from . import wallet as wallet_service
+    from sqlalchemy.orm import Session as SessionType
+    
     context = {}
     
+    # Get VIRTUAL balance if user provided
+    if db and user:
+        try:
+            user_wallet = wallet_service.get_or_create_wallet(db, user)
+            virtual_balance = wallet_service.get_total_balance(db, user_wallet.id, "QUBIC")
+            context["virtual_balance"] = {
+                "ok": True,
+                "available": float(virtual_balance["available"]),
+                "reserved": float(virtual_balance["reserved"]),
+                "total": float(virtual_balance["total"]),
+                "source": "virtual_wallet"
+            }
+        except Exception as e:
+            context["virtual_balance"] = {"ok": False, "error": str(e)}
+    
+    # Get ON-CHAIN balance (agent's wallet)
     try:
-        # Get balance
         balance_result = qubic_client.get_wallet_balance(wallet_identity)
-        context["balance"] = balance_result
+        context["onchain_balance"] = balance_result
         
         # Get recent transfers (if available)
         try:
@@ -98,9 +122,18 @@ def get_advisor_system_prompt(
 ) -> str:
     """Create system prompt for the advisor"""
     
+    # Prioritize VIRTUAL balance for user-facing advice
     balance_info = "Balance information unavailable"
-    if "balance" in wallet_context and wallet_context["balance"].get("ok"):
-        balance_info = f"Balance: {wallet_context['balance'].get('amount', 'unknown')} QU"
+    if "virtual_balance" in wallet_context and wallet_context["virtual_balance"].get("ok"):
+        vbal = wallet_context["virtual_balance"]
+        balance_info = f"""YOUR VIRTUAL BALANCE:
+- Available: {vbal.get('available', 0)} QUBIC
+- Reserved: {vbal.get('reserved', 0)} QUBIC (locked for pending operations)
+- Total: {vbal.get('total', 0)} QUBIC
+
+This is your virtual balance managed by the agent. The agent holds the actual QU on-chain."""
+    elif "onchain_balance" in wallet_context and wallet_context["onchain_balance"].get("ok"):
+        balance_info = f"Agent's On-chain Balance: {wallet_context['onchain_balance'].get('amount', 'unknown')} QU"
     
     # Format preferences
     prefs_text = ""
@@ -189,20 +222,98 @@ def get_llm_advice(
 ) -> Dict[str, Any]:
     """Get LLM advice based on user question and context"""
     
+    import os
+    
+    # Check which LLM provider to use
+    use_mock = os.getenv("USE_MOCK_ADVISOR", "false").lower() == "true"
+    use_ollama = os.getenv("USE_LOCAL_LLM", "false").lower() == "true"
+    openai_key = os.getenv("OPENAI_API_KEY")
+    
+    # Generate system prompt
+    system_prompt = get_advisor_system_prompt(
+        wallet_context,
+        user_context,
+        user_preferences,
+        market_data,
+        wallet_identity
+    )
+    
+    # OPTION 1: Mock advisor (for testing without LLM)
+    if use_mock:
+        return {
+            "ok": True,
+            "advice": f"[MOCK ADVISOR] Based on your preferences and current market conditions, here's my advice for: '{user_question}'. This is simulated advice for testing. Please set OPENAI_API_KEY or USE_LOCAL_LLM=true for real advice.",
+            "context_used": {
+                "wallet_balance": wallet_context.get("balance", {}).get("amount"),
+                "recent_tasks_count": user_context.get("total_tasks_last_week", 0),
+                "wallet_identity": wallet_identity,
+                "preferences_applied": user_preferences is not None,
+                "live_market_data": market_data is not None,
+                "provider": "mock"
+            },
+            "timestamp": datetime.utcnow().isoformat()
+        }
+    
+    # OPTION 2: Ollama (local LLM)
+    if use_ollama:
+        try:
+            import httpx
+            ollama_url = os.getenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
+            model = os.getenv("OLLAMA_MODEL", "llama3.2")
+            
+            async def call_ollama():
+                async with httpx.AsyncClient(timeout=60.0) as client:
+                    response = await client.post(
+                        f"{ollama_url}/api/generate",
+                        json={
+                            "model": model,
+                            "prompt": f"{system_prompt}\n\nUser: {user_question}\n\nAssistant:",
+                            "stream": False
+                        }
+                    )
+                    return response.json()
+            
+            # Run async function
+            import asyncio
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            result = loop.run_until_complete(call_ollama())
+            advice = result.get("response", "No response from local LLM")
+            
+            return {
+                "ok": True,
+                "advice": advice,
+                "context_used": {
+                    "wallet_balance": wallet_context.get("balance", {}).get("amount"),
+                    "recent_tasks_count": user_context.get("total_tasks_last_week", 0),
+                    "wallet_identity": wallet_identity,
+                    "preferences_applied": user_preferences is not None,
+                    "live_market_data": market_data is not None,
+                    "provider": f"ollama_{model}"
+                },
+                "timestamp": datetime.utcnow().isoformat()
+            }
+        except Exception as e:
+            # Fallback to mock if Ollama fails
+            return {
+                "ok": False,
+                "error": f"Ollama failed: {str(e)}. Install Ollama or set OPENAI_API_KEY",
+                "advice": "Please configure an LLM provider. See LLM_OPTIONS.md for setup instructions."
+            }
+    
+    # OPTION 3: OpenAI (default, most reliable)
+    if not openai_key:
+        return {
+            "ok": False,
+            "error": "No LLM provider configured",
+            "advice": "Please set OPENAI_API_KEY in .env file, or use USE_LOCAL_LLM=true for Ollama, or USE_MOCK_ADVISOR=true for testing. See LLM_OPTIONS.md for details."
+        }
+    
     try:
         # Initialize LLM
         llm = ChatOpenAI(
             model="gpt-4o-mini",
             temperature=0.7,
-        )
-        
-        # Create system prompt with all context
-        system_prompt = get_advisor_system_prompt(
-            wallet_context,
-            user_context,
-            user_preferences,
-            market_data,
-            wallet_identity
         )
         
         # Create messages
@@ -223,7 +334,8 @@ def get_llm_advice(
                 "recent_tasks_count": user_context.get("total_tasks_last_week", 0),
                 "wallet_identity": wallet_identity,
                 "preferences_applied": user_preferences is not None,
-                "live_market_data": market_data is not None
+                "live_market_data": market_data is not None,
+                "provider": "openai_gpt4o-mini"
             },
             "timestamp": datetime.utcnow().isoformat()
         }
@@ -231,8 +343,8 @@ def get_llm_advice(
     except Exception as e:
         return {
             "ok": False,
-            "error": f"Failed to get advice: {str(e)}",
-            "advice": "I'm having trouble connecting to my advisory services right now. Please try again later."
+            "error": f"OpenAI API failed: {str(e)}",
+            "advice": "Failed to get advice from OpenAI. Check your OPENAI_API_KEY or use a local LLM instead. See LLM_OPTIONS.md"
         }
 
 

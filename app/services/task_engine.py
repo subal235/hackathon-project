@@ -7,8 +7,14 @@ from . import actions
 from . import ai_planner
 
 
-def plan_steps_for_goal(goal: str) -> List[Step]:
-    plan_dicts = ai_planner.generate_plan_from_goal(goal)
+def plan_steps_for_goal(goal: str, user_risk_profile: str = "moderate") -> List[Step]:
+    from . import multi_agent_planner
+    from . import ai_planner
+    
+    # Run the multi-agent council
+    plan_dicts = multi_agent_planner.run_multi_agent_plan(goal, user_risk_profile)
+    
+    # Convert to Step objects
     steps = ai_planner.build_steps_from_plan(plan_dicts)
     return steps
 

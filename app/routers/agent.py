@@ -52,20 +52,89 @@ def run_goal(
     current_user: User = Depends(get_current_user)
 ):
     """
-    One-shot agent endpoint.
+    One-shot agent endpoint with SMART APPROVAL SYSTEM.
 
     Flow:
-      1) Plan steps for the given goal (AI planner).
-      2) Create and store a PENDING task.
-      3) Immediately execute the task with run_task.
-      4) Store the final state and return it.
-
+      1) Parse task goal to extract transaction details (amount, action)
+      2) Check if approval is required based on user settings
+      3a) If approval needed: Create approval request, return PENDING
+      3b) If auto-approved: Execute immediately
+      4) Store final state and return
+    
     Request body:
       { "goal": "<your natural language goal>" }
     """
+    from ..services import approval as approval_service
+    from ..services import transaction_parser
+    from decimal import Decimal
+    
     task_id = str(uuid4())
     now = datetime.utcnow()
-    steps = plan_steps_for_goal(req.goal)
+    
+    # Parse transaction details from goal
+    tx_details = transaction_parser.extract_transaction_details(req.goal)
+    
+    # If amount can be determined, check approval requirements
+    if tx_details["amount"] is not None:
+        amount = tx_details["amount"]
+        action = tx_details["action"]
+        
+        # Check if approval is needed
+        if approval_service.should_require_approval(current_user, action, amount):
+            # Create approval request
+            approval_request = approval_service.create_approval_request(
+                db=db,
+                user=current_user,
+                action=action,
+                amount=amount,
+                asset=tx_details.get("asset", "QUBIC"),
+                destination=tx_details.get("destination"),
+                description=transaction_parser.format_transaction_description(tx_details),
+                risk_level=transaction_parser.estimate_risk_level(action, amount),
+                task_id=task_id,
+                meta={"goal": req.goal, "tx_details": tx_details}
+            )
+            
+            # Return pending approval status
+            return {
+                "id": task_id,
+                "goal": req.goal,
+                "status": "PENDING_APPROVAL",
+                "approval_id": approval_request.id,
+                "message": f"⏸️ Approval required for {action} of {amount} {tx_details.get('asset', 'QUBIC')}",
+                "amount": float(amount),
+                "action": action,
+                "expires_at": approval_request.expires_at,
+                "instructions": f"Approve this transaction at /approvals/approve/{approval_request.id}",
+                "created_at": now,
+                "updated_at": now,
+                "steps": [],
+                "logs": [f"[{now.isoformat()}] Approval required: {action} {amount}"]
+            }
+        else:
+            # Auto-approve
+            approval_id = approval_service.auto_approve_transaction(
+                db=db,
+                user=current_user,
+                action=action,
+                amount=amount,
+                description=f"Auto-approved: {req.goal}",
+                task_id=task_id
+            )
+            
+            # Add approval info to logs
+            approval_log = f"✅ Auto-approved: {action} {amount} QUBIC (below threshold)"
+    else:
+        # No amount detected, proceed without approval (low-risk query tasks)
+        approval_log = "ℹ️ No transaction amount detected, proceeding without approval"
+        approval_id = None
+    
+    # Plan and create task
+    risk_profile = "moderate"
+    if current_user.preferences:
+        risk_profile = current_user.preferences.get("risk_tolerance", "moderate")
+        
+    steps = plan_steps_for_goal(req.goal, user_risk_profile=risk_profile)
 
     task = Task(
         id=task_id,
@@ -74,7 +143,10 @@ def run_goal(
         created_at=now,
         updated_at=now,
         status=TaskStatus.PENDING,
-        logs=[f"[{now.isoformat()}] Task created with goal: {req.goal}"],
+        logs=[
+            f"[{now.isoformat()}] Task created with goal: {req.goal}",
+            f"[{now.isoformat()}] {approval_log if tx_details['amount'] else approval_log}"
+        ],
     )
 
     # Save initial state
@@ -137,4 +209,67 @@ def trigger_agent(
     # Persist final state
     save_task(db, task, user_id=current_user.id)
 
+    return task
+
+
+# ---------------------------------------------------------------------------
+# 3) Execute Approved Task
+#    POST /agent/execute-approved/{approval_id}
+# ---------------------------------------------------------------------------
+
+@router.post("/execute-approved/{approval_id}")
+def execute_approved_task(
+    approval_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Execute a task that has been approved.
+    
+    This is called after user approves a transaction via /approvals/approve/{id}
+    """
+    from ..services import approval as approval_service
+    from ..db import ApprovalRequest
+    
+    # Get approval request
+    approval = db.query(ApprovalRequest).filter(
+        ApprovalRequest.id == approval_id,
+        ApprovalRequest.user_id == current_user.id
+    ).first()
+    
+    if not approval:
+        raise HTTPException(404, "Approval not found")
+    
+    if approval.status != "approved":
+        raise HTTPException(400, f"Approval status is {approval.status}, must be 'approved'")
+    
+    # Get task goal from approval metadata
+    goal = approval.meta.get("goal") if approval.meta else None
+    if not goal:
+        raise HTTPException(400, "No goal found in approval metadata")
+    
+    # Create and execute task
+    task_id = approval.task_id or str(uuid4())
+    now = datetime.utcnow()
+    
+    steps = plan_steps_for_goal(goal)
+    
+    task = Task(
+        id=task_id,
+        goal=goal,
+        steps=steps,
+        created_at=now,
+        updated_at=now,
+        status=TaskStatus.PENDING,
+        logs=[
+            f"[{now.isoformat()}] Task created from approved request: {approval_id}",
+            f"[{now.isoformat()}] ✅ User approved: {approval.description}"
+        ],
+    )
+    
+    # Save and execute
+    save_task(db, task, user_id=current_user.id)
+    task = run_task(task)
+    save_task(db, task, user_id=current_user.id)
+    
     return task

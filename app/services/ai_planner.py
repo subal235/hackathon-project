@@ -42,41 +42,114 @@ def planner_node(state: PlannerState) -> PlannerState:
     # Import tool registry to get available tools
     from ..tools import registry
     
-    # Get tool descriptions for the LLM
-    tool_descriptions = registry.get_tool_descriptions()
+    # Get all tools organized by category
+    all_tools = registry.get_all_tools()
+    
+    # Build comprehensive tool catalog for LLM
+    tool_catalog = []
+    for category, tools in all_tools.items():
+        tool_catalog.append(f"\n**{category.upper()} TOOLS:**")
+        for tool in tools[:5]:  # Show top 5 per category
+            tool_catalog.append(f"  • {tool.name}: {tool.description}")
+    
+    tool_catalog_text = "\n".join(tool_catalog)
+    total_tools = sum(len(tools) for tools in all_tools.values())
 
     system_prompt = (
-        "You are a planning module for an autonomous on-chain agent "
-        "running on the Qubic network.\\n"
-        "Your job is to take a user's goal and return a list of steps.\\n\\n"
+        "You are an AI agent planner with access to 50+ DeFi, RWA, and Infrastructure tools.\n"
+        "Your job is to break down user goals into executable steps using REAL TOOLS.\n\n"
         
-        "=== AVAILABLE TOOLS ===\\n"
-        f"{tool_descriptions}\\n\\n"
+        f"=== AVAILABLE TOOLS ({total_tools} total) ===\n"
+        f"{tool_catalog_text}\n"
+        "...and many more! Use TOOL_EXECUTION to access any tool.\n\n"
         
-        "=== STEP TYPES ===\\n"
-        "- QUBIC_ORACLE: Fetch on-chain data or oracle prices\\n"
-        "- QUBIC_TX: Execute blockchain transactions\\n"
-        "- AI_PLAN: Use AI reasoning for complex decisions\\n"
-        "- HTTP_REQUEST: Call external APIs or webhooks\\n"
-        "- LOG_ONLY: Log information without action\\n"
-        "- TOOL_EXECUTION: Execute a registered tool\\n\\n"
+        "=== PLANNING RULES ===\n"
+        "1. PREFER TOOL_EXECUTION over generic step types\n"
+        "2. Match user intent to the most appropriate tool\n"
+        "3. Break complex goals into multiple tool calls\n"
+        "4. Use descriptive tool_params based on the user's goal\n\n"
         
-        "Each step MUST follow this structure:\\n"
-        "{\\n"
-        '  "type": "TOOL_EXECUTION" | "QUBIC_ORACLE" | "QUBIC_TX" | "AI_PLAN" | "HTTP_REQUEST" | "LOG_ONLY",\\n'
-        '  "description": "<human readable>",\\n'
-        '  "params": { ... }\\n'
-        "}\\n\\n"
+        "=== STEP TYPES ===\n"
+        "• TOOL_EXECUTION: Execute a registered tool (PREFERRED!)\n"
+        "• QUBIC_TX: Direct blockchain transaction (only if no tool exists)\n"
+        "• QUBIC_ORACLE: Fetch on-chain data\n"
+        "• AI_PLAN: Complex reasoning\n"
+        "• HTTP_REQUEST: External API calls\n"
+        "• LOG_ONLY: Information logging\n\n"
         
-        "For TOOL_EXECUTION steps, params must include:\\n"
-        '  "tool_name": "<name from available tools>",\\n'
-        '  "tool_params": { <parameters for that tool> }\\n\\n'
+        "=== TOOL_EXECUTION FORMAT ===\n"
+        "{\n"
+        '  "type": "TOOL_EXECUTION",\n'
+        '  "description": "Human readable description",\n'
+        '  "params": {\n'
+        '    "tool_name": "exact_tool_name",\n'
+        '    "tool_params": {\n'
+        '      "param1": "value1",\n'
+        '      "param2": "value2"\n'
+        '    }\n'
+        '  }\n'
+        "}\n\n"
         
-        "Return ONLY valid JSON in this exact format:\\n"
-        '{ "steps": [ ... ] }'
+        "=== EXAMPLES ===\n"
+        'Goal: "Swap 500 QUBIC to USDT"\n'
+        "→ [\n"
+        '  {\n'
+        '    "type": "TOOL_EXECUTION",\n'
+        '    "description": "Execute swap on DEX",\n'
+        '    "params": {\n'
+        '      "tool_name": "execute_swap",\n'
+        '      "tool_params": {\n'
+        '        "from_token": "QUBIC",\n'
+        '        "to_token": "USDT",\n'
+        '        "amount": 500\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        "]\n\n"
+        
+        'Goal: "Open leveraged long position on BTC"\n'
+        "→ [\n"
+        '  {\n'
+        '    "type": "TOOL_EXECUTION",\n'
+        '    "description": "Open perpetual position",\n'
+        '    "params": {\n'
+        '      "tool_name": "open_perp_position",\n'
+        '      "tool_params": {\n'
+        '        "market": "BTC-USD",\n'
+        '        "side": "long",\n'
+        '        "leverage": 3,\n'
+        '        "margin": 1000\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        "]\n\n"
+        
+        'Goal: "Stake 1000 QUBIC"\n'
+        "→ [\n"
+        '  {\n'
+        '    "type": "TOOL_EXECUTION",\n'
+        '    "description": "Stake QUBIC for rewards",\n'
+        '    "params": {\n'
+        '      "tool_name": "stake_tokens",\n'
+        '      "tool_params": {\n'
+        '        "token": "QUBIC",\n'
+        '        "amount": 1000,\n'
+        '        "duration": 30\n'
+        '      }\n'
+        '    }\n'
+        '  }\n'
+        "]\n\n"
+        
+        "Return ONLY valid JSON:\n"
+        '{ "steps": [ {...}, {...} ] }'
     )
 
-    user_prompt = f"Goal: {goal}\\nGenerate a valid JSON plan using available tools."
+    user_prompt = (
+        f"Goal: {goal}\n\n"
+        "Generate a plan using TOOL_EXECUTION steps. "
+        "Match tools to the user's intent. "
+        "Return valid JSON."
+    )
 
     resp = llm.invoke([
         ("system", system_prompt),
@@ -95,7 +168,7 @@ def planner_node(state: PlannerState) -> PlannerState:
         print("Raw LLM Output:", raw)
         print("⚠️ Falling back to static planner.")
 
-        # STATIC FALLBACK → your existing plan
+        # STATIC FALLBACK
         steps = [
             {
                 "type": "AI_PLAN",

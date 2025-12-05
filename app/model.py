@@ -27,6 +27,7 @@ class TaskStatus(str, Enum):
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
 
 
 class Step(BaseModel):
@@ -61,4 +62,10 @@ class CreateTaskRequest(BaseModel):
 
 
 class TaskResponse(Task):
+    approval_id: Optional[str] = None
+    message: Optional[str] = None
+    instructions: Optional[str] = None
+    amount: Optional[float] = None
+    action: Optional[str] = None
+    expires_at: Optional[datetime] = None
     pass

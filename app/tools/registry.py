@@ -86,3 +86,15 @@ class ToolRegistry:
                     lines.append(f"  - {tool.name}: {tool.description}")
         
         return "\n".join(lines)
+    
+    def get_all_tools(self) -> Dict[ToolCategory, List[Tool]]:
+        """
+        Get all tools organized by category.
+        Returns dict of category -> list of tools.
+        """
+        result = {}
+        for category in ToolCategory:
+            tools = self.list_by_category(category)
+            if tools:
+                result[category] = tools
+        return result

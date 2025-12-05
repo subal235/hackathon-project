@@ -19,4 +19,5 @@ langchain
 langchain-openai
 typing_extensions
 openai
-qubipy
+qubipypyotp==2.9.0
+qrcode[pil]==7.4.2
