@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from .db import Base, engine
-from .routers import tasks, health, agent  # type: ignore
+from .routers import tasks, health, agent, debug_tx # type: ignore
 
 
 @asynccontextmanager
@@ -18,3 +18,4 @@ app = FastAPI(title="Autopilot Worker", version="0.1.0", lifespan=lifespan)
 app.include_router(health.router)
 app.include_router(tasks.router)
 app.include_router(agent.router)
+app.include_router(debug_tx.router)

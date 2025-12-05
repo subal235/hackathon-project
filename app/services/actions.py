@@ -55,7 +55,7 @@ def handle_ai_plan(task: Task, step: Step) -> Dict[str, Any]:
             "goal": goal,
             "note": f"Failed to parse oracle result: {e}",
         }
-
+    
     portfolio_value = float(oracle_data.get("portfolio_value", 0.0))
     current_allocations = oracle_data.get("current_allocations", {})
 
@@ -182,25 +182,31 @@ def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
 
 
 # --- Qubic TX / CLI or SDK ---------------------------------------------------
-
-
 def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
     """
     Qubic TX execution.
 
-    Two modes:
+    Modes:
 
       1) Simple transfer (REAL TX):
-            params = { "destination": "<IDENTITY>", "amount": 1000 }
+            params = { "destination" or "recipient" or "wallet_id", "amount": <int> }
          -> sends QU from the agent wallet using QubiPy.
 
       2) Rebalance trades (SIMULATION):
             params = { "trade_actions": [ {asset, action, amount}, ... ] }
-         -> still simulated (no real DEX integration yet).
+
+      3) Meta TX steps (NO-OP):
+            params = { "transaction_id": "..." }
+         -> just log info, no on-chain action (sign/broadcast conceptual only).
     """
 
     # ----- Mode 1: simple transfer (REAL TX) -----
-    destination = step.params.get("destination")
+    # Accept "destination", "recipient", or "wallet_id" (planner used wallet_id)
+    destination = (
+        step.params.get("destination")
+        or step.params.get("recipient")
+        or step.params.get("wallet_id")
+    )
     amount = step.params.get("amount")
 
     if destination is not None and amount is not None:
@@ -215,12 +221,21 @@ def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
 
         send_result = qubic_client.send_qu_to_identity(destination, amount_int)
 
-        # Wrap with some additional metadata
         return {
             "mode": "TRANSFER",
             "destination": destination,
             "amount": amount_int,
             **send_result,
+        }
+
+    # ----- Mode 3: meta steps like "sign" / "broadcast" with transaction_id -----
+    if "transaction_id" in step.params:
+        # We already sign+broadcast in the main TRANSFER step,
+        # so these become bookkeeping/logging only.
+        return {
+            "mode": "TX_META_NOOP",
+            "note": "Signing/broadcasting handled in main TRANSFER step.",
+            "params": step.params,
         }
 
     # ----- Mode 2: rebalance trades (SIMULATION) -----
@@ -243,10 +258,9 @@ def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
     # ----- Fallback if no recognizable params -----
     return {
         "ok": False,
-        "error": "QUBIC_TX step has neither (destination, amount) nor trade_actions.",
+        "error": "QUBIC_TX step has neither (destination/recipient/wallet_id + amount), transaction_id, nor trade_actions.",
         "params": step.params,
     }
-
 
 # --- HTTP triggers (Make / n8n / webhooks) -----------------------------------
 

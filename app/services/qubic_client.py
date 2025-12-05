@@ -5,10 +5,23 @@ from typing import Dict, Any, Optional
 
 import httpx
 
+# Try to import QubiPy - should work on x86 Docker images
+try:
+    from qubipy.rpc.rpc_client import QubiPy_RPC
+    from qubipy.tx.utils import create_tx
+    QUBIPY_AVAILABLE = True
+    print("✅ QubiPy loaded successfully - transaction signing enabled")
+except (ImportError, OSError) as e:
+    print(f"⚠️  QubiPy not available: {e}")
+    print("⚠️  Transaction signing will be disabled. RPC read operations will still work.")
+    QUBIPY_AVAILABLE = False
+    QubiPy_RPC = None  # type: ignore
+    create_tx = None  # type: ignore
+
 # Qubic RPC configuration
 QUBIC_RPC_URL = os.getenv("QUBIC_RPC_URL", "https://rpc.qubic.org")
 QUBIC_WALLET_IDENTITY = os.getenv("QUBIC_WALLET_IDENTITY")  # your public ID
-QUBIC_AGENT_SEED = os.getenv("QUBIC_AGENT_SEED")            # hot wallet seed (for future use)
+QUBIC_AGENT_SEED = os.getenv("QUBIC_AGENT_SEED")            # hot wallet seed
 
 
 def _rpc_base() -> str:
@@ -154,6 +167,9 @@ def query_smart_contract(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 6. WRITE: send QU using QubiPy (NEW)
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 6. WRITE: send QU using QubiPy (NEW)
+# ---------------------------------------------------------------------------
 
 def send_qu_to_identity(
     destination_id: str,
@@ -161,28 +177,85 @@ def send_qu_to_identity(
     tick_offset: int = 10,
 ) -> Dict[str, Any]:
     """
-    Send QU from the agent wallet to destination_id.
-    
-    NOTE: Transaction signing requires native crypto libraries that are not
-    available on ARM architecture (Apple Silicon).
-    
-    For transaction signing, use one of these alternatives:
-    1. Deploy to x86/AMD64 server where QubiPy crypto.so can be compiled
-    2. Use Qubic CLI for transaction signing
-    3. Use a hardware wallet or external signing service
-    4. Call this endpoint from an x86 environment
-    
-    This function currently returns a placeholder response.
+    Send QU from the agent wallet (QUBIC_AGENT_SEED) to destination_id.
+
+    Steps:
+      1. Ensure QubiPy + agent seed are available.
+      2. Get latest tick from Qubic network.
+      3. Build & sign a transaction:
+           - using QUBIC_AGENT_SEED (64-byte seed / private key)
+           - to destination_id
+           - for given amount
+           - scheduled at (latest_tick + tick_offset)
+      4. Broadcast signed transaction bytes via QubiPy RPC client.
+
+    Returns a JSON-serializable dict with:
+      {
+        "ok": bool,
+        "tx_id": str | None,
+        "latest_tick": int | None,
+        "scheduled_tick": int | None,
+        "broadcast_result": Any | None,
+        "error": str | None,
+        "destination_id": str,
+        "amount": int,
+      }
     """
-    return {
-        "ok": False,
-        "error": "Transaction signing not available on ARM architecture. "
-                "Please use Qubic CLI, hardware wallet, or deploy to x86 server.",
-        "destination_id": destination_id,
-        "amount": amount,
-        "alternatives": [
-            "Use Qubic CLI: qubic-cli send --to {destination_id} --amount {amount}",
-            "Deploy to x86/AMD64 server where QubiPy can compile native libraries",
-            "Use external signing service or hardware wallet"
-        ]
-    }
+    # 1) Environment / library checks
+    if not QUBIPY_AVAILABLE:
+        return {
+            "ok": False,
+            "error": (
+                "QubiPy is not available. Native libraries failed to load. "
+                "Make sure the container is running on x86_64/AMD64 and "
+                "that 'qubipy' is installed."
+            ),
+            "destination_id": destination_id,
+            "amount": amount,
+        }
+
+    if not QUBIC_AGENT_SEED:
+        return {
+            "ok": False,
+            "error": "QUBIC_AGENT_SEED is not configured in environment.",
+            "destination_id": destination_id,
+            "amount": amount,
+        }
+
+    try:
+        # 2) QubiPy RPC client
+        rpc = QubiPy_RPC()  # uses default RPC; can be given QUBIC_RPC_URL if needed
+
+        # 3) Get the latest tick from the network (chain head)
+        latest_tick = rpc.get_latest_tick()
+
+        # 4) Build & sign transaction
+        #    create_tx(seed, to_identity, amount, target_tick)
+        tx, signed_tx, signature, tx_hash = create_tx(
+            QUBIC_AGENT_SEED,
+            destination_id,
+            amount,
+            latest_tick + tick_offset,
+        )
+
+        # 5) Broadcast the signed transaction
+        #    QubiPy typically handles encoding/JSON shape internally.
+        broadcast_result = rpc.broadcast_transaction(signed_tx)
+
+        return {
+            "ok": True,
+            "tx_id": tx_hash,
+            "latest_tick": latest_tick,
+            "scheduled_tick": latest_tick + tick_offset,
+            "broadcast_result": broadcast_result,
+            "destination_id": destination_id,
+            "amount": amount,
+        }
+
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": f"Failed to send QU: {e}",
+            "destination_id": destination_id,
+            "amount": amount,
+        }
