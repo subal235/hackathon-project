@@ -7,9 +7,11 @@ Authentication routes for user registration and login.
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from uuid import uuid4
+from datetime import datetime
 
 from ..db import get_db, User
 from ..models.user import UserCreate, UserLogin, UserResponse, Token
+from ..models.preferences import UserPreferences, PreferencesUpdate
 from ..core.security import verify_password, get_password_hash, create_access_token
 from ..core.deps import get_current_user
 
@@ -33,13 +35,16 @@ def register(user_data: UserCreate, db: Session = Depends(get_db)):
             detail="Email already registered"
         )
     
-    # Create new user
+    # Create new user with default preferences
+    default_prefs = UserPreferences().model_dump()
+    
     user = User(
         id=str(uuid4()),
         email=user_data.email,
         hashed_password=get_password_hash(user_data.password),
         full_name=user_data.full_name,
-        is_active=True
+        is_active=True,
+        preferences=default_prefs
     )
     
     db.add(user)
@@ -115,3 +120,78 @@ def logout(current_user: User = Depends(get_current_user)):
         "message": "Successfully logged out. Please delete your token.",
         "user_id": current_user.id
     }
+
+
+# ============================================================================
+# PREFERENCES ENDPOINTS
+# ============================================================================
+
+@router.get("/preferences", response_model=UserPreferences)
+def get_preferences(
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Get current user's investment preferences.
+    
+    These preferences are used to personalize advisor recommendations.
+    """
+    if not current_user.preferences:
+        # Return default preferences
+        return UserPreferences()
+    
+    return UserPreferences(**current_user.preferences)
+
+
+@router.put("/preferences", response_model=UserPreferences)
+def update_preferences(
+    preferences: PreferencesUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Update user investment preferences.
+    
+    Only provided fields will be updated. Others remain unchanged.
+    
+    Example:
+    ```json
+    {
+      "risk_tolerance": "low",
+      "fee_sensitivity": "very_sensitive",
+      "investment_goals": ["capital_preservation", "income_generation"],
+      "avoid_leverage": true,
+      "min_balance_reserve": 5000
+    }
+    ```
+    """
+    # Get current preferences or defaults
+    current_prefs = current_user.preferences or {}
+    
+    # Update with new values (only non-None fields)
+    update_data = preferences.model_dump(exclude_none=True)
+    current_prefs.update(update_data)
+    
+    # Save to database
+    current_user.preferences = current_prefs
+    current_user.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(current_user)
+    
+    return UserPreferences(**current_prefs)
+
+
+@router.post("/preferences/reset", response_model=UserPreferences)
+def reset_preferences(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Reset preferences to default values.
+    """
+    default_prefs = UserPreferences().model_dump()
+    current_user.preferences = default_prefs
+    current_user.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(current_user)
+    
+    return UserPreferences(**default_prefs)

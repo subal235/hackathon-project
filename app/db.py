@@ -24,6 +24,9 @@ class User(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     
+    # User preferences for personalized advice
+    preferences = Column(JSON, nullable=True, default={})
+    
     # Relationship: One user can have many tasks
     tasks = relationship("TaskRecord", back_populates="user", cascade="all, delete-orphan")
 

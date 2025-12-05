@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .db import Base, engine
-from .routers import tasks, health, agent, debug_tx, tools, auth  # type: ignore
+from .routers import tasks, health, agent, debug_tx, tools, auth, advisor  # type: ignore
 
 
 @asynccontextmanager
@@ -35,6 +35,7 @@ app.include_router(health.router)
 app.include_router(auth.router)
 
 # Protected routes (require authentication)
+app.include_router(advisor.router)  # LLM Advisor
 app.include_router(tasks.router)
 app.include_router(agent.router)
 app.include_router(debug_tx.router)
