@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from .db import Base, engine
-from .routers import tasks, health, agent, debug_tx # type: ignore
+from .routers import tasks, health, agent, debug_tx, tools, auth  # type: ignore
 
 
 @asynccontextmanager
@@ -12,10 +13,29 @@ async def lifespan(app: FastAPI):
     # Shutdown: cleanup if needed
 
 
-app = FastAPI(title="Autopilot Worker", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="Qubic Autopilot Worker",
+    version="1.0.0",
+    description="AI-powered autonomous agent for Qubic blockchain with DeFi, RWA, and infrastructure tools",
+    lifespan=lifespan
+)
 
-# include routers
+# CORS middleware for frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, specify your frontend URL
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Include routers
+# Public routes
 app.include_router(health.router)
+app.include_router(auth.router)
+
+# Protected routes (require authentication)
 app.include_router(tasks.router)
 app.include_router(agent.router)
 app.include_router(debug_tx.router)
+app.include_router(tools.router)

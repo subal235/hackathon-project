@@ -19,36 +19,98 @@ def append_log(task: Task, message: str) -> None:
     task.logs.append(entry)
 
 
+# def execute_step(task: Task, step: Step) -> Step:
+#     step.started_at = datetime.utcnow()
+#     step.status = StepStatus.RUNNING
+#     append_log(task, f"Started step ({step.type}): {step.description}")
+
+#     try:
+#         # Call the right handler
+#         if step.type == StepType.AI_PLAN:
+#             result = actions.handle_ai_plan(task, step)
+
+#         elif step.type == StepType.QUBIC_ORACLE:
+#             result = actions.handle_qubic_oracle(task, step)
+
+#         elif step.type == StepType.QUBIC_TX:
+#             result = actions.handle_qubic_tx(task, step)
+
+#         elif step.type == StepType.HTTP_REQUEST:
+#             result = actions.handle_http_request(task, step)
+
+#         elif step.type == StepType.LOG_ONLY:
+#             result = actions.handle_log_only(task, step)
+
+#         else:
+#             result = actions.handle_custom(task, step)
+
+#         # Normalize: dict/list → JSON, else → string
+#         if isinstance(result, (dict, list)):
+#             step.result = json.dumps(result)
+#         else:
+#             step.result = str(result)
+
+#         step.status = StepStatus.COMPLETED
+#         append_log(task, f"Completed step: {step.description}")
+
+#     except Exception as e:
+#         step.status = StepStatus.FAILED
+#         step.error = str(e)
+#         append_log(task, f"Failed step: {step.description} | error={e}")
+
+#     step.finished_at = datetime.utcnow()
+#     return step
+
+
 def execute_step(task: Task, step: Step) -> Step:
     step.started_at = datetime.utcnow()
     step.status = StepStatus.RUNNING
     append_log(task, f"Started step ({step.type}): {step.description}")
 
     try:
-        # Call the right handler
+        raw_result: Any = None
+
+        # --- dispatch by step type ---
         if step.type == StepType.AI_PLAN:
-            result = actions.handle_ai_plan(task, step)
+            raw_result = actions.handle_ai_plan(task, step)
 
         elif step.type == StepType.QUBIC_ORACLE:
-            result = actions.handle_qubic_oracle(task, step)
+            raw_result = actions.handle_qubic_oracle(task, step)
 
         elif step.type == StepType.QUBIC_TX:
-            result = actions.handle_qubic_tx(task, step)
+            raw_result = actions.handle_qubic_tx(task, step)
 
         elif step.type == StepType.HTTP_REQUEST:
-            result = actions.handle_http_request(task, step)
+            raw_result = actions.handle_http_request(task, step)
 
         elif step.type == StepType.LOG_ONLY:
-            result = actions.handle_log_only(task, step)
+            raw_result = actions.handle_log_only(task, step)
+        
+        elif step.type == StepType.TOOL_EXECUTION:
+            from . import tool_handler
+            raw_result = tool_handler.handle_tool_execution(task, step)
 
         else:
-            result = actions.handle_custom(task, step)
+            raw_result = actions.handle_custom(task, step)
 
-        # Normalize: dict/list → JSON, else → string
-        if isinstance(result, (dict, list)):
-            step.result = json.dumps(result)
+        # --- interpret result + detect logical failure ---
+
+        # If handler returns a dict, we can inspect it and then JSON-encode it
+        if isinstance(raw_result, dict):
+            # For some step types, treat ok: False as a hard failure
+            if step.type in {StepType.QUBIC_TX, StepType.QUBIC_ORACLE, StepType.HTTP_REQUEST}:
+                if raw_result.get("ok") is False:
+                    # Raise so we land in the except block and mark the step as FAILED
+                    raise RuntimeError(raw_result.get("error", f"{step.type} returned ok=false"))
+
+            step.result = json.dumps(raw_result)
+
         else:
-            step.result = str(result)
+            # Fallback: just string-ify whatever came back
+            if raw_result is not None:
+                step.result = str(raw_result)
+            else:
+                step.result = None
 
         step.status = StepStatus.COMPLETED
         append_log(task, f"Completed step: {step.description}")
@@ -60,6 +122,8 @@ def execute_step(task: Task, step: Step) -> Step:
 
     step.finished_at = datetime.utcnow()
     return step
+
+
 
 
 def run_task(task: Task) -> Task:

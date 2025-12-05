@@ -115,6 +115,7 @@ def handle_ai_plan(task: Task, step: Step) -> Dict[str, Any]:
 
 # --- Qubic Oracle / On-chain data --------------------------------------------
 
+# --- Qubic Oracle / On-chain data --------------------------------------------
 
 def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
     """
@@ -122,10 +123,15 @@ def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
 
     - If step.params has `identity` or `wallet_address`, use that.
     - Otherwise fall back to QUBIC_WALLET_IDENTITY from env.
-    - We then:
-        * keep the raw RPC response
-        * try to compute a numeric total "portfolio_value"
-        * derive "current_allocations" as percentages per asset/key
+    - Returns:
+        {
+          "ok": True/False,
+          "wallet": <raw RPC result or error>,
+          "portfolio_value": <float>,
+          "current_allocations": { ... },
+          "assets": [...],
+          "error": <str> (if any)
+        }
     """
     # 1) Read identity from step if provided
     identity_from_step = (
@@ -140,8 +146,19 @@ def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
     # 2) Fetch from RPC (this is REAL data)
     wallet_info = qubic_client.get_wallet_balance(identity_from_step)
 
-    # 3) Derive portfolio_value + allocations from wallet_info["balance"]
-    balance_raw = wallet_info.get("balance")
+    # If the RPC call itself failed, propagate failure
+    if wallet_info.get("ok") is False:
+        return {
+            "ok": False,
+            "wallet": wallet_info,
+            "portfolio_value": 0.0,
+            "current_allocations": {},
+            "assets": [],
+            "error": wallet_info.get("error", "Failed to fetch wallet balance"),
+        }
+
+    # 3) Derive portfolio_value + allocations from wallet_info["data"] or ["balance"]
+    balance_raw = wallet_info.get("balance") or wallet_info.get("data")
 
     portfolio_value: float = 0.0
     allocations: Dict[str, float] = {}
@@ -172,6 +189,7 @@ def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
 
     # 4) Build response object
     data: Dict[str, Any] = {
+        "ok": True,
         "wallet": wallet_info,                # 🔥 real on-chain info
         "portfolio_value": portfolio_value,   # derived numeric total (if we could)
         "current_allocations": allocations,   # per-key weights (0–1)
@@ -179,7 +197,6 @@ def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
     }
 
     return data
-
 
 # --- Qubic TX / CLI or SDK ---------------------------------------------------
 def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
@@ -254,6 +271,17 @@ def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
             "executed_trades": trade_actions,
             "summary": summaries,
         }
+    
+    # ----- Mode 3: meta steps like "sign" / "broadcast" with transaction_id or signed tx -----
+    if "transaction_id" in step.params or "signed_transaction" in step.params:
+        # We already sign+broadcast in the main TRANSFER step,
+        # so these become bookkeeping/logging only.
+        return {
+            "mode": "TX_META_NOOP",
+            "note": "Signing/broadcasting handled in main TRANSFER step.",
+            "params": step.params,
+        }
+
 
     # ----- Fallback if no recognizable params -----
     return {
@@ -267,29 +295,72 @@ def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
 
 
 
+# --- HTTP triggers (Make / n8n / webhooks) -----------------------------------
+
 def handle_http_request(task: Task, step: Step) -> Dict[str, Any]:
+    """
+    Call external HTTP endpoints (Make, n8n, webhooks, etc.)
+
+    Returns a dict with:
+      {
+        "ok": True/False,
+        "url": str | None,
+        "method": str,
+        "status_code": int | None,
+        "payload": dict,
+        "response_snippet": str | None,
+        "error": str | None,
+        "skipped": bool (optional)
+      }
+    """
     url = step.params.get("url")
     method = step.params.get("method", "POST").upper()
     payload = step.params.get("payload", {"goal": task.goal, "task_id": task.id})
 
+    # If no URL is given, treat as a non-fatal "skipped" step
     if not url:
         return {
+            "ok": True,            # 👈 no failure, just skip
+            "skipped": True,
             "note": "HTTP_REQUEST skipped: no 'url' provided in step.params",
+            "url": None,
             "method": method,
+            "status_code": None,
             "payload": payload,
+            "response_snippet": None,
+            "error": None,
         }
 
-    with httpx.Client(timeout=10.0) as client:
-        if method == "GET":
-            resp = client.get(url, params=payload)
-        else:
-            resp = client.post(url, json=payload)
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            if method == "GET":
+                resp = client.get(url, params=payload)
+            else:
+                resp = client.post(url, json=payload)
 
-    return {
-        "url": url,
-        "method": method,
-        "status_code": resp.status_code,
-    }
+        # Consider 2xx/3xx as ok, 4xx/5xx as failure
+        ok = 200 <= resp.status_code < 400
+
+        return {
+            "ok": ok,
+            "url": url,
+            "method": method,
+            "status_code": resp.status_code,
+            "payload": payload,
+            "response_snippet": (resp.text[:500] if resp.text else None),
+            "error": None if ok else f"Non-success status code: {resp.status_code}",
+        }
+
+    except Exception as e:
+        return {
+            "ok": False,
+            "url": url,
+            "method": method,
+            "status_code": None,
+            "payload": payload,
+            "response_snippet": None,
+            "error": f"HTTP request failed: {e}",
+        }
 
 
 # --- LOG ONLY -----------------------------------------------------------------

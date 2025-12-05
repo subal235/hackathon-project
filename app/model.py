@@ -11,6 +11,7 @@ class StepType(str, Enum):
     QUBIC_TX = "QUBIC_TX"           # Send tx via Qubic CLI / SDK
     HTTP_REQUEST = "HTTP_REQUEST"   # Call Make/n8n, webhooks, APIs
     LOG_ONLY = "LOG_ONLY"           # Internal bookkeeping / log
+    TOOL_EXECUTION = "TOOL_EXECUTION"  # Execute a registered tool
     CUSTOM = "CUSTOM"               # For future extension
 
 

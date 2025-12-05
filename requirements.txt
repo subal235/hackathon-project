@@ -2,12 +2,18 @@ fastapi
 uvicorn[standard]
 pydantic
 pydantic-settings
+email-validator
 SQLAlchemy
 psycopg2-binary
 httpx
 
+# Authentication
+python-jose[cryptography]
+bcrypt==4.0.1
+passlib==1.7.4
+python-multipart
 
-# NEW:
+# AI/LLM
 langgraph
 langchain
 langchain-openai

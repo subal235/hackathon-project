@@ -38,22 +38,45 @@ llm = ChatOpenAI(
 
 def planner_node(state: PlannerState) -> PlannerState:
     goal = state["goal"]
+    
+    # Import tool registry to get available tools
+    from ..tools import registry
+    
+    # Get tool descriptions for the LLM
+    tool_descriptions = registry.get_tool_descriptions()
 
     system_prompt = (
         "You are a planning module for an autonomous on-chain agent "
-        "running on the Qubic network.\n"
-        "Your job is to take a user's goal and return a list of steps.\n\n"
-        "Each step MUST follow this structure:\n"
-        "{\n"
-        '  "type": "QUBIC_ORACLE" | "QUBIC_TX" | "AI_PLAN" | "HTTP_REQUEST" | "LOG_ONLY",\n'
-        '  "description": "<human readable>",\n'
-        '  "params": { ... }\n'
-        "}\n\n"
-        "Return ONLY valid JSON in this exact format:\n"
+        "running on the Qubic network.\\n"
+        "Your job is to take a user's goal and return a list of steps.\\n\\n"
+        
+        "=== AVAILABLE TOOLS ===\\n"
+        f"{tool_descriptions}\\n\\n"
+        
+        "=== STEP TYPES ===\\n"
+        "- QUBIC_ORACLE: Fetch on-chain data or oracle prices\\n"
+        "- QUBIC_TX: Execute blockchain transactions\\n"
+        "- AI_PLAN: Use AI reasoning for complex decisions\\n"
+        "- HTTP_REQUEST: Call external APIs or webhooks\\n"
+        "- LOG_ONLY: Log information without action\\n"
+        "- TOOL_EXECUTION: Execute a registered tool\\n\\n"
+        
+        "Each step MUST follow this structure:\\n"
+        "{\\n"
+        '  "type": "TOOL_EXECUTION" | "QUBIC_ORACLE" | "QUBIC_TX" | "AI_PLAN" | "HTTP_REQUEST" | "LOG_ONLY",\\n'
+        '  "description": "<human readable>",\\n'
+        '  "params": { ... }\\n'
+        "}\\n\\n"
+        
+        "For TOOL_EXECUTION steps, params must include:\\n"
+        '  "tool_name": "<name from available tools>",\\n'
+        '  "tool_params": { <parameters for that tool> }\\n\\n'
+        
+        "Return ONLY valid JSON in this exact format:\\n"
         '{ "steps": [ ... ] }'
     )
 
-    user_prompt = f"Goal: {goal}\nGenerate a valid JSON plan."
+    user_prompt = f"Goal: {goal}\\nGenerate a valid JSON plan using available tools."
 
     resp = llm.invoke([
         ("system", system_prompt),
