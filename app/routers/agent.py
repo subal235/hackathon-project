@@ -153,7 +153,7 @@ def run_goal(
     save_task(db, task, user_id=current_user.id)
 
     # Execute
-    task = run_task(task)
+    task = run_task(task, db=db, user=current_user)
 
     # Save final state
     save_task(db, task, user_id=current_user.id)
@@ -204,7 +204,7 @@ def trigger_agent(
     save_task(db, task, user_id=current_user.id)
 
     # Auto-run immediately
-    task = run_task(task)
+    task = run_task(task, db=db, user=current_user)
 
     # Persist final state
     save_task(db, task, user_id=current_user.id)
@@ -269,7 +269,7 @@ def execute_approved_task(
     
     # Save and execute
     save_task(db, task, user_id=current_user.id)
-    task = run_task(task)
+    task = run_task(task, db=db, user=current_user)
     save_task(db, task, user_id=current_user.id)
     
     return task

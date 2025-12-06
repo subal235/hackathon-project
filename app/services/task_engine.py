@@ -68,7 +68,7 @@ def append_log(task: Task, message: str) -> None:
 #     return step
 
 
-def execute_step(task: Task, step: Step) -> Step:
+def execute_step(task: Task, step: Step, db=None, user=None) -> Step:
     step.started_at = datetime.utcnow()
     step.status = StepStatus.RUNNING
     append_log(task, f"Started step ({step.type}): {step.description}")
@@ -93,6 +93,15 @@ def execute_step(task: Task, step: Step) -> Step:
             raw_result = actions.handle_log_only(task, step)
         
         elif step.type == StepType.TOOL_EXECUTION:
+            # --- SMART VAULT CHECK ---
+            if db and user:
+                from .smart_vault import check_vault_safety
+                # Extract params from step.params (which might be nested)
+                # Usually step.params has "tool_params"
+                tool_params = step.params.get("tool_params", {})
+                if not check_vault_safety(db, user, tool_params):
+                     raise RuntimeError("Smart Vault rejected transaction: Violation of safety rules")
+
             from . import tool_handler
             raw_result = tool_handler.handle_tool_execution(task, step)
 
@@ -132,7 +141,7 @@ def execute_step(task: Task, step: Step) -> Step:
 
 
 
-def run_task(task: Task) -> Task:
+def run_task(task: Task, db=None, user=None) -> Task:
     """
     Execute all steps in a task sequentially.
     Stops on first failure.
@@ -142,7 +151,7 @@ def run_task(task: Task) -> Task:
     task.updated_at = datetime.utcnow()
 
     for i, step in enumerate(task.steps):
-        step = execute_step(task, step)
+        step = execute_step(task, step, db=db, user=user)
         task.steps[i] = step
         task.updated_at = datetime.utcnow()
         if step.status == StepStatus.FAILED:

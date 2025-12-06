@@ -2,8 +2,7 @@ from typing import Dict, Any, Optional, List
 from decimal import Decimal
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
-from app.models.user import User
-from app.db import ApprovalRequest
+from app.db import User, ApprovalRequest
 
 class SmartVault:
     """

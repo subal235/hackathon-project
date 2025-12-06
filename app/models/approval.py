@@ -56,6 +56,22 @@ class TransactionApprovalSettings(BaseModel):
         default=24,
         description="Hours before pending approval expires"
     )
+    
+    # --- SMART VAULT SETTINGS ---
+    daily_spend_limit: float = Field(
+        default=5000.0,
+        description="Maximum total daily spending limit (Smart Vault)"
+    )
+    
+    max_transaction_limit: float = Field(
+        default=10000.0,
+        description="Maximum single transaction limit (Smart Vault)"
+    )
+    
+    whitelisted_addresses: List[str] = Field(
+        default=[],
+        description="List of allowed destination addresses (Smart Vault)"
+    )
 
 
 class ApprovalRequest(BaseModel):
