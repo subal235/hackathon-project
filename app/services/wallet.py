@@ -333,3 +333,51 @@ def detect_deposit(
     )
     
     return ledger
+
+
+def withdraw_to_chain(
+    db: Session,
+    wallet_account_id: str,
+    destination: str,
+    amount: Decimal,
+    asset: str = "QUBIC"
+) -> Dict[str, Any]:
+    """
+    Execute a real on-chain withdrawal.
+    """
+    # 1. Check balance and reserve
+    if not reserve_balance(db, wallet_account_id, amount, asset):
+        return {"ok": False, "error": "Insufficient balance"}
+        
+    # 2. Execute on-chain TX
+    # Qubic uses integers. Ensure amount is integer.
+    amount_int = int(amount)
+    
+    print(f"💸 Initiating Real Withdrawal: {amount_int} QUBIC to {destination}")
+    result = qubic_client.send_qu_to_identity(destination, amount_int)
+    
+    if result.get("ok"):
+        # 3. Success: Finalize debit (burn reserved)
+        release_reserved(db, wallet_account_id, amount, asset, to_balance=False)
+        
+        # Record in ledger
+        ledger = WalletLedger(
+            id=str(uuid4()),
+            wallet_account_id=wallet_account_id,
+            kind="WITHDRAWAL",
+            amount=-amount,
+            asset=asset,
+            tx_id=result.get("tx_id"),
+            description=f"Withdrawal to {destination}",
+            created_at=datetime.utcnow()
+        )
+        db.add(ledger)
+        db.commit()
+        
+        print(f"✅ Withdrawal Success: TX {result.get('tx_id')}")
+        return {"ok": True, "tx_id": result.get("tx_id")}
+    else:
+        # 4. Failure: Refund
+        print(f"❌ Withdrawal Failed: {result.get('error')}")
+        release_reserved(db, wallet_account_id, amount, asset, to_balance=True)
+        return {"ok": False, "error": result.get("error")}

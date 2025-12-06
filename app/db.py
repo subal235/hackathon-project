@@ -12,11 +12,11 @@ engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-from .db_models.base import Base
-from .db_models.user import User
-from .db_models.task import TaskRecord
-from .db_models.wallet import WalletAccount, WalletBalance, WalletLedger
-from .db_models.approval import ApprovalRequest
+from .models.base import Base
+from .models.user import User
+from .models.task import TaskRecord
+from .models.wallet import WalletAccount, WalletBalance, WalletLedger
+from .models.approval import ApprovalRequestRecord as ApprovalRequest
 
 
 def get_db() -> Generator[Session, None, None]:

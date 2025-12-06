@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import List
 import json  # 👈 add this
 
-from ..model import Task, Step, TaskStatus, StepStatus, StepType
+from ..models.task import Task, Step, TaskStatus, StepStatus, StepType
 from . import actions
 from . import ai_planner
 

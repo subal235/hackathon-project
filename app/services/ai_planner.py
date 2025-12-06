@@ -9,7 +9,7 @@ from typing_extensions import TypedDict
 from langgraph.graph import StateGraph, END
 from langchain_openai import ChatOpenAI
 
-from ..model import Step, StepType
+from ..models.task import Step, StepType
 
 
 # ----------------------------------------------------

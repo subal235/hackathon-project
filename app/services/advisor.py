@@ -17,7 +17,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from . import qubic_client
 from ..db import TaskRecord, User
-from ..model import Task
+from ..models.task import Task
 from sqlalchemy.orm import Session
 
 

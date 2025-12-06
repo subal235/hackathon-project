@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 import json
 import httpx
 
-from ..model import Task, Step
+from ..models.task import Task, Step
 from . import qubic_client
 
 

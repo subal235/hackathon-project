@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from ..services import task_engine 
 
 from ..db import get_db, TaskRecord, User
-from ..model import CreateTaskRequest, Task, TaskResponse, TaskStatus
+from ..models.task import CreateTaskRequest, Task, TaskResponse, TaskStatus
 from ..services.task_engine import plan_steps_for_goal, run_task
 from ..core.deps import get_current_user
 

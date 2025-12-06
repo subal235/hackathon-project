@@ -7,7 +7,7 @@ Handles execution of registered tools from the tool registry.
 """
 
 from typing import Dict, Any
-from ..model import Task, Step
+from ..models.task import Task, Step
 
 
 def handle_tool_execution(task: Task, step: Step) -> Dict[str, Any]:

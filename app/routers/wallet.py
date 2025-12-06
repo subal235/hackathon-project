@@ -228,13 +228,7 @@ def withdraw(
     """
     Withdraw funds to an external Qubic address.
     
-    This will:
-    1. Verify you have sufficient balance
-    2. Reserve the amount
-    3. Send on-chain transaction from agent wallet
-    4. Debit your virtual balance
-    
-    Note: Currently simulated. In production, this would execute a real on-chain transaction.
+    This executes a REAL on-chain transaction from the agent's wallet.
     """
     
     user_wallet = wallet.get_or_create_wallet(db, current_user)
@@ -254,45 +248,43 @@ def withdraw(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Minimum withdrawal is 1 QUBIC"
         )
-    
-    # Reserve the amount
-    reserved = wallet.reserve_balance(db, user_wallet.id, amount, request.asset)
-    if not reserved:
+        
+    # --- SMART VAULT CHECK ---
+    from ..services.smart_vault import check_vault_safety
+    if not check_vault_safety(db, current_user, {
+        "action": "withdrawal",
+        "amount": amount,
+        "destination": request.destination,
+        "asset": request.asset
+    }):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to reserve balance"
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Smart Vault rejected withdrawal: Violation of safety rules (Daily Limit / Whitelist / Paused)"
         )
     
-    # TODO: In production, execute actual on-chain transaction
-    # For now, simulate
-    simulated_tx_hash = f"SIMULATED_TX_{uuid4().hex[:16]}"
-    
-    # Debit the balance
-    ledger_entry = wallet.debit_balance(
+    # Execute REAL withdrawal
+    result = wallet.withdraw_to_chain(
         db,
         user_wallet.id,
+        request.destination,
         amount,
-        request.asset,
-        kind="WITHDRAWAL",
-        tx_id=simulated_tx_hash,
-        description=f"Withdrawal to {request.destination}",
-        meta={
-            "destination": request.destination,
-            "status": "simulated"
-        }
+        request.asset
     )
     
-    # Release from reserved (already debited, so don't return to balance)
-    wallet.release_reserved(db, user_wallet.id, amount, request.asset, to_balance=False)
-    
+    if not result.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Withdrawal failed: {result.get('error')}"
+        )
+        
     return {
         "ok": True,
-        "message": f"Withdrawal of {amount} {request.asset} initiated",
-        "tx_hash": simulated_tx_hash,
+        "message": f"Withdrawal of {amount} {request.asset} executed",
+        "tx_hash": result.get("tx_id"),
         "destination": request.destination,
         "amount": float(amount),
         "new_balance": float(wallet.get_balance(db, user_wallet.id, request.asset)),
-        "status": "simulated - will be real on-chain in production"
+        "status": "broadcasted"
     }
 
 

@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field, ConfigDict
 
+# --- Pydantic Models ---
 
 # what kind of action it is (AI/Qubic/HTTP/etc.)
 class StepType(str, Enum):
@@ -69,3 +70,21 @@ class TaskResponse(Task):
     action: Optional[str] = None
     expires_at: Optional[datetime] = None
     pass
+
+
+# --- SQLAlchemy Models ---
+from sqlalchemy import Column, String, DateTime, JSON, ForeignKey
+from sqlalchemy.orm import relationship
+from .base import Base
+
+class TaskRecord(Base):
+    """Task record for storing task execution data"""
+    __tablename__ = "tasks"
+
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    data = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    # Relationship: Each task belongs to one user
+    user = relationship("User", back_populates="tasks")

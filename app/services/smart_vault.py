@@ -26,6 +26,10 @@ class SmartVault:
         action = tx_details.get("action", "unknown")
         destination = tx_details.get("destination")
         
+        # Rule 0: Emergency Pause
+        if self.settings.get("is_paused", False):
+            return {"valid": False, "reason": "Smart Vault is PAUSED (Emergency Shutdown)"}
+
         # Rule 1: Daily Spending Limit
         if not self._check_daily_limit(amount):
             return {"valid": False, "reason": "Exceeds daily spending limit"}

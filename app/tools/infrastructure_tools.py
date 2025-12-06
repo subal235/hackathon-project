@@ -15,22 +15,61 @@ from .registry import Tool, ToolCategory, ToolRegistry
 # ============================================================================
 
 def fetch_price_feed(params: Dict[str, Any]) -> Dict[str, Any]:
-    """Fetch price data from oracle"""
-    asset = params.get("asset")
-    # Simulated price data
-    prices = {
-        "QUBIC": 50000,
-        "BTC": 45000,
-        "ETH": 2500,
-        "USDT": 1.0
+    """Fetch price data from CoinGecko API"""
+    import httpx
+    
+    asset = params.get("asset", "QUBIC").upper()
+    
+    # Map asset to CoinGecko ID
+    coingecko_ids = {
+        "QUBIC": "qubic-network",
+        "BTC": "bitcoin",
+        "ETH": "ethereum",
+        "USDT": "tether",
+        "SOL": "solana",
+        "XRP": "ripple",
+        "DOGE": "dogecoin"
     }
+    
+    cg_id = coingecko_ids.get(asset)
+    price = 0.0
+    source = "unknown"
+    status = "error"
+    
+    if cg_id:
+        try:
+            url = f"https://api.coingecko.com/api/v3/simple/price?ids={cg_id}&vs_currencies=usd"
+            # Use sync call for now (httpx.get)
+            resp = httpx.get(url, timeout=10.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                price = data.get(cg_id, {}).get("usd", 0.0)
+                source = "coingecko"
+                status = "live"
+        except Exception as e:
+            print(f"Error fetching price for {asset}: {e}")
+            # Fallback to simulated if API fails
+            pass
+            
+    # Fallback for testing if API fails or asset not found
+    if price == 0:
+        prices = {
+            "QUBIC": 0.0000025,
+            "BTC": 45000,
+            "ETH": 2500,
+            "USDT": 1.0
+        }
+        price = prices.get(asset, 0)
+        source = "simulated_fallback"
+        status = "simulated"
+
     return {
         "action": "price_feed",
         "asset": asset,
-        "price": prices.get(asset, 0),
-        "timestamp": "2025-12-05T21:00:00Z",
-        "source": "qubic_oracle",
-        "status": "live"
+        "price": price,
+        "timestamp": "now",
+        "source": source,
+        "status": status
     }
 
 
