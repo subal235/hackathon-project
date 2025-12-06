@@ -13,6 +13,9 @@ venv/
 .env.*  # ignore all env variants
 *.env
 
+# BUT do not ignore example env file
+!.env.example
+
 # Development settings
 .settings/
 .vscode/
