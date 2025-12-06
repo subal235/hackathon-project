@@ -68,10 +68,23 @@ def append_log(task: Task, message: str) -> None:
 #     return step
 
 
+
 def execute_step(task: Task, step: Step, db=None, user=None) -> Step:
     step.started_at = datetime.utcnow()
     step.status = StepStatus.RUNNING
     append_log(task, f"Started step ({step.type}): {step.description}")
+
+    # --- DRY RUN CHECK ---
+    # If task is dry_run, we skip side-effect steps
+    SIDE_EFFECT_STEPS = {StepType.QUBIC_TX, StepType.HTTP_REQUEST, StepType.TOOL_EXECUTION}
+    
+    # Check if this step should be skipped
+    if getattr(task, "dry_run", False) and step.type in SIDE_EFFECT_STEPS:
+        step.result = json.dumps({"ok": True, "dry_run": True, "message": "Step execution skipped (Dry Run)"})
+        step.status = StepStatus.COMPLETED
+        step.finished_at = datetime.utcnow()
+        append_log(task, f"⚠️ Dry Run: Skipped execution of {step.type}")
+        return step
 
     try:
         raw_result: Any = None
@@ -84,7 +97,7 @@ def execute_step(task: Task, step: Step, db=None, user=None) -> Step:
             raw_result = actions.handle_qubic_oracle(task, step)
 
         elif step.type == StepType.QUBIC_TX:
-            raw_result = actions.handle_qubic_tx(task, step)
+            raw_result = actions.handle_qubic_tx(task, step, db=db, user=user)
 
         elif step.type == StepType.HTTP_REQUEST:
             raw_result = actions.handle_http_request(task, step)
@@ -101,9 +114,19 @@ def execute_step(task: Task, step: Step, db=None, user=None) -> Step:
                 tool_params = step.params.get("tool_params", {})
                 if not check_vault_safety(db, user, tool_params):
                      raise RuntimeError("Smart Vault rejected transaction: Violation of safety rules")
-
-            from . import tool_handler
-            raw_result = tool_handler.handle_tool_execution(task, step)
+            
+            # --- INTERCEPT TRANSFER TOOLS ---
+            # If planner uses a tool for transfer, redirect to QUBIC_TX to ensure wallet logic is used
+            tool_name = step.params.get("tool_name", "").lower()
+            if tool_name in ["transfer", "send_qu", "send_qubic", "send_tokens", "pay"]:
+                t_params = step.params.get("tool_params", {})
+                # Map params
+                step.params["destination"] = t_params.get("destination") or t_params.get("to") or t_params.get("recipient")
+                step.params["amount"] = t_params.get("amount")
+                raw_result = actions.handle_qubic_tx(task, step, db=db, user=user)
+            else:
+                from . import tool_handler
+                raw_result = tool_handler.handle_tool_execution(task, step)
 
         else:
             raw_result = actions.handle_custom(task, step)

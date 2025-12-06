@@ -199,7 +199,12 @@ def handle_qubic_oracle(task: Task, step: Step) -> Dict[str, Any]:
     return data
 
 # --- Qubic TX / CLI or SDK ---------------------------------------------------
-def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
+from sqlalchemy.orm import Session
+from ..db import User
+from . import wallet
+
+# --- Qubic TX / CLI or SDK ---------------------------------------------------
+def handle_qubic_tx(task: Task, step: Step, db: Session = None, user: User = None) -> Dict[str, Any]:
     """
     Qubic TX execution.
 
@@ -208,6 +213,7 @@ def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
       1) Simple transfer (REAL TX):
             params = { "destination" or "recipient" or "wallet_id", "amount": <int> }
          -> sends QU from the agent wallet using QubiPy.
+         -> CHECKS VIRTUAL WALLET BALANCE FIRST if db/user provided.
 
       2) Rebalance trades (SIMULATION):
             params = { "trade_actions": [ {asset, action, amount}, ... ] }
@@ -235,8 +241,54 @@ def handle_qubic_tx(task: Task, step: Step) -> Dict[str, Any]:
                 "mode": "TRANSFER",
                 "error": f"Invalid 'amount' for QUBIC_TX: {amount}",
             }
+        
+        # --- VIRTUAL WALLET INTEGRATION ---
+        reserved = False
+        wallet_acct = None
+        
+        if db and user:
+            # 1. Get Wallet
+            wallet_acct = wallet.get_or_create_wallet(db, user)
+            
+            # 2. Check & Reserve
+            if not wallet.reserve_balance(db, wallet_acct.id, amount_int, "QUBIC"):
+                return {
+                    "ok": False,
+                    "mode": "TRANSFER",
+                    "error": f"Insufficient virtual balance. Need {amount_int} QUBIC.",
+                }
+            reserved = True
+            print(f"💰 Funds reserved for task: {amount_int} QUBIC")
 
+        # 3. Execute On-Chain
         send_result = qubic_client.send_qu_to_identity(destination, amount_int)
+        
+        # 4. Finalize Wallet State
+        if reserved and wallet_acct:
+            if send_result.get("ok"):
+                # Success: Burn reservation (finalize withdrawal)
+                wallet.release_reserved(db, wallet_acct.id, amount_int, "QUBIC", to_balance=False)
+                # Create Ledger Entry
+                from uuid import uuid4
+                from datetime import datetime
+                from ..db import WalletLedger
+                
+                ledger = WalletLedger(
+                    id=str(uuid4()),
+                    wallet_account_id=wallet_acct.id,
+                    kind="AGENT_EXECUTION",
+                    amount=-amount_int,
+                    asset="QUBIC",
+                    tx_id=send_result.get("tx_id"),
+                    description=f"Agent Task: {task.goal[:50]}...",
+                    created_at=datetime.utcnow()
+                )
+                db.add(ledger)
+                db.commit()
+            else:
+                # Failure: Refund reservation
+                print(f"❌ Transaction failed, refunding user: {send_result.get('error')}")
+                wallet.release_reserved(db, wallet_acct.id, amount_int, "QUBIC", to_balance=True)
 
         return {
             "mode": "TRANSFER",

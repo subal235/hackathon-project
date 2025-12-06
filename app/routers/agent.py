@@ -74,8 +74,8 @@ def run_goal(
     # Parse transaction details from goal
     tx_details = transaction_parser.extract_transaction_details(req.goal)
     
-    # If amount can be determined, check approval requirements
-    if tx_details["amount"] is not None:
+    # If amount can be determined, check approval requirements - BUT SKIP IF DRY RUN
+    if tx_details["amount"] is not None and not req.dry_run:
         amount = tx_details["amount"]
         action = tx_details["action"]
         
@@ -125,8 +125,11 @@ def run_goal(
             # Add approval info to logs
             approval_log = f"✅ Auto-approved: {action} {amount} QUBIC (below threshold)"
     else:
-        # No amount detected, proceed without approval (low-risk query tasks)
-        approval_log = "ℹ️ No transaction amount detected, proceeding without approval"
+        # No amount detected OR Dry Run, proceed without approval
+        if req.dry_run:
+            approval_log = "ℹ️ Dry Run Mode: Approvals skipped."
+        else:
+            approval_log = "ℹ️ No transaction amount detected, proceeding without approval"
         approval_id = None
     
     # Plan and create task
@@ -145,8 +148,9 @@ def run_goal(
         status=TaskStatus.PENDING,
         logs=[
             f"[{now.isoformat()}] Task created with goal: {req.goal}",
-            f"[{now.isoformat()}] {approval_log if tx_details['amount'] else approval_log}"
+            f"[{now.isoformat()}] {approval_log}" if "approval_log" in locals() else f"[{now.isoformat()}] Dry Run started"
         ],
+        dry_run=req.dry_run
     )
 
     # Save initial state

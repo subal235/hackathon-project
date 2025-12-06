@@ -56,10 +56,12 @@ class Task(BaseModel):
     created_at: datetime
     updated_at: datetime
     logs: List[str] = Field(default_factory=list)
+    dry_run: bool = False
 
 
 class CreateTaskRequest(BaseModel):
     goal: str
+    dry_run: Optional[bool] = False
 
 
 class TaskResponse(Task):

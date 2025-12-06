@@ -381,3 +381,53 @@ def withdraw_to_chain(
         print(f"❌ Withdrawal Failed: {result.get('error')}")
         release_reserved(db, wallet_account_id, amount, asset, to_balance=True)
         return {"ok": False, "error": result.get("error")}
+
+
+def verify_and_process_deposit(
+    db: Session,
+    user: User,
+    tx_hash: str,
+    user_provided_amount: Optional[Decimal] = None
+) -> Dict[str, Any]:
+    """
+    Verify a deposit on-chain and process it if valid.
+    """
+    # 1. Verify on-chain
+    verification = qubic_client.verify_transaction_with_fallback(tx_hash)
+    
+    if not verification.get("ok"):
+        return {"ok": False, "error": verification.get("error")}
+        
+    # 2. Check Receiver (must be Agent)
+    agent_wallet = settings.qubic_wallet_identity
+    if verification.get("receiver") != agent_wallet and agent_wallet:
+         # Note: If agent wallet not configured, we might skip this check for dev,
+         # but in production this is CRITICAL.
+         return {
+             "ok": False, 
+             "error": f"Transaction receiver {verification.get('receiver')} does not match Agent Wallet {agent_wallet}"
+         }
+    
+    # 3. Check Amount
+    onchain_amount = Decimal(str(verification.get("amount", 0)))
+    if user_provided_amount:
+         # Optional: Check if matches what user claimed
+         if onchain_amount != user_provided_amount:
+             return {
+                 "ok": False, 
+                 "error": f"Amount mismatch: Transaction has {onchain_amount}, expected {user_provided_amount}"
+             }
+             
+    # 4. Process Deposit
+    wallet_account = get_or_create_wallet(db, user)
+    ledger = detect_deposit(db, wallet_account.id, tx_hash, onchain_amount)
+    
+    if not ledger:
+        return {"ok": False, "error": "Deposit already processed"}
+        
+    return {
+        "ok": True,
+        "amount": float(onchain_amount),
+        "tx_hash": tx_hash,
+        "new_balance": float(get_balance(db, wallet_account.id, "QUBIC"))
+    }

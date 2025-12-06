@@ -211,3 +211,27 @@ async def get_quick_advice(
         "advice": result.get("advice"),
         "scenario": request.scenario
     }
+
+
+@router.get("/explain")
+def explain_portfolio(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Analyze and explain the user's portfolio in natural language.
+    
+    Aggregates:
+    - Current Balance
+    - Pending Approvals
+    - Recent Agent Activity
+    """
+    wallet_identity = settings.qubic_wallet_identity
+    
+    result = advisor.analyze_portfolio(db, current_user, wallet_identity)
+    
+    return {
+        "ok": result.get("ok", False),
+        "analysis": result.get("advice", "Could not generate analysis."),
+        "timestamp": result.get("timestamp")
+    }

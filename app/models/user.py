@@ -81,4 +81,4 @@ class User(Base):
     # Relationships
     tasks = relationship("TaskRecord", back_populates="user", cascade="all, delete-orphan")
     wallet_accounts = relationship("WalletAccount", back_populates="user", cascade="all, delete-orphan")
-    approval_requests = relationship("ApprovalRequest", back_populates="user", cascade="all, delete-orphan")
+    approval_requests = relationship("ApprovalRequestRecord", back_populates="user", cascade="all, delete-orphan")

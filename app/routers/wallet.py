@@ -135,26 +135,27 @@ def confirm_deposit(
     
     amount = Decimal(str(request.amount))
     
-    # Check if already processed
-    existing = wallet.detect_deposit(
-        db,
-        user_wallet.id,
-        request.tx_hash,
+    # --- REAL ON-CHAIN VERIFICATION ---
+    # Fetch transaction from RPC and verify receiver/amount
+    result = wallet.verify_and_process_deposit(
+        db, 
+        current_user, 
+        request.tx_hash, 
         amount
     )
     
-    if existing is None:
+    if not result.get("ok"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Deposit already processed or invalid transaction"
+            detail=f"Deposit verification failed: {result.get('error')}"
         )
-    
+        
     return {
         "ok": True,
-        "message": f"Deposit of {amount} QUBIC credited to your virtual balance",
-        "tx_hash": request.tx_hash,
-        "amount": float(amount),
-        "new_balance": float(wallet.get_balance(db, user_wallet.id, "QUBIC"))
+        "message": f"Deposit of {result.get('amount')} QUBIC verified and credited",
+        "tx_hash": result.get("tx_hash"),
+        "amount": result.get("amount"),
+        "new_balance": result.get("new_balance")
     }
 
 

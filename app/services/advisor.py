@@ -11,6 +11,7 @@ Provides personalized financial advice based on:
 """
 
 from typing import Dict, Any, Optional, List
+import json
 from datetime import datetime, timedelta
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -379,3 +380,78 @@ def suggest_agent_goals(
     suggestions.append("Analyze recent transfers and calculate net flow")
     
     return suggestions[:5]  # Return top 5 suggestions
+
+
+def analyze_portfolio(
+    db: Session,
+    user: User,
+    wallet_identity: str
+) -> Dict[str, Any]:
+    """
+    Generate a natural language analysis of the user's portfolio.
+    """
+    from ..services import market_data
+    
+    # 1. Gather Context
+    wallet_context = get_wallet_context(wallet_identity, db, user)
+    user_context = get_user_activity_context(db, user)
+    
+    # 2. Get Pending Approvals
+    from ..models.approval import ApprovalRequestRecord as ApprovalModel
+    pending_approvals = db.query(ApprovalModel).filter(
+        ApprovalModel.user_id == user.id,
+        ApprovalModel.status == "pending"
+    ).all()
+    
+    # 3. Market Data (Sync call for simplicity in this context or mocked)
+    # Ideally async, but we'll use a snapshot or quick check
+    # Check if we can get basic ticker
+    btc_price = "Unknown"
+    qu_price = "Unknown"
+    try:
+        # Quick fallback or simple fetch
+        pass 
+    except:
+        pass
+
+    # 4. Construct Prompt
+    context_str = f"""
+    USER PORTFOLIO DATA:
+    
+    1. WALLET BALANCE:
+    {json.dumps(wallet_context.get('virtual_balance', {}), indent=2)}
+    
+    2. PENDING APPROVALS ({len(pending_approvals)}):
+    {[f"{a.action} {a.amount} {a.asset}" for a in pending_approvals]}
+    
+    3. RECENT ACTIVITY (Last 7 days):
+    Tasks executed: {user_context.get('total_tasks_last_week')}
+    Recent Goals: {[t['goal'] for t in user_context.get('recent_tasks', [])[:3]]}
+    """
+    
+    system_prompt = """You are an expert Portfolio Analyst for the Qubic ecosystem.
+    Your job is to look at the user's raw data and explain their financial status in simple, natural language.
+    
+    Structure your response like this:
+    1. 💰 **High-Level Summary**: "You have X QUBIC available..."
+    2. 🚦 **Action Items**: Mention any pending approvals waiting for them.
+    3. 📉 **Activity Review**: Briefly comment on their recent agent tasks.
+    4. 💡 **Insight**: Give one quick tip based on their balance (e.g. "You have enough to stake").
+    
+    Keep it concise, friendly, and professional. Use emojis.
+    """
+    
+    # 5. Call LLM (Reuse get_llm_advice logic or direct call)
+    # We will format this as a "question" to get_llm_advice for code reuse
+    
+    analysis_request = "Please analyze my current portfolio status based on the provided context."
+    
+    result = get_llm_advice(
+        analysis_request,
+        wallet_context,
+        user_context,
+        user.preferences,
+        wallet_identity=wallet_identity
+    )
+    
+    return result

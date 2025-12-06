@@ -8,7 +8,16 @@ from .config import settings
 DATABASE_URL = settings.database_url
 
 
-engine = create_engine(DATABASE_URL)
+
+try:
+    engine = create_engine(DATABASE_URL)
+except ImportError:
+    print("⚠️  PostgreSQL driver not found. Falling back to SQLite.")
+    engine = create_engine("sqlite:///./qubic_wallet.db", connect_args={"check_same_thread": False})
+except Exception as e:
+    print(f"⚠️  Database connection failed: {e}. Falling back to SQLite.")
+    engine = create_engine("sqlite:///./qubic_wallet.db", connect_args={"check_same_thread": False})
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

@@ -84,40 +84,54 @@ class DepositListener:
         """Process detected transfers"""
         db = SessionLocal()
         try:
+            from app.services.wallet import detect_deposit, get_or_create_wallet
+            
             for tx in transfers:
-                # Check if incoming (dest == agent)
-                if tx.get("destId") != self.agent_identity:
+                try:
+                    # Check if incoming (dest == agent)
+                    if tx.get("destId") != self.agent_identity:
+                        continue
+                        
+                    amount = float(tx.get("amount", 0))
+                    tx_id = tx.get("txId")
+                    source_id = tx.get("sourceId")
+                    
+                    if not tx_id or amount <= 0:
+                        continue
+                    
+                    # Incoming deposit: Credit the Primary User
+                    # In a real multi-user system, we'd check the memo/payload or source mapping
+                    user = db.query(User).first()
+                    if not user:
+                        print("⚠️ Deposit Listener: No users found to credit.")
+                        break
+                        
+                    # Get wallet (auto-create if needed)
+                    # We pass 'user' object, but need to be careful with session attachment
+                    # Re-query user in this session to be safe? It is already queried.
+                    wallet = get_or_create_wallet(db, user)
+                    
+                    # Attempt to credit (detect_deposit handles idempotency)
+                    from decimal import Decimal
+                    ledger = detect_deposit(
+                        db,
+                        wallet.id,
+                        tx_id,
+                        Decimal(str(amount))
+                    )
+                    
+                    if ledger:
+                        print(f"✅ Deposit Confirmed: +{amount} QUBIC from {source_id[:8]}... (TX: {tx_id[:8]})")
+                    else:
+                        # Already processed (silently skip)
+                        pass
+                        
+                except Exception as e:
+                    print(f"❌ Error processing tx {tx.get('txId', 'unknown')}: {e}")
                     continue
                     
-                amount = float(tx.get("amount", 0))
-                tx_id = tx.get("txId")
-                source_id = tx.get("sourceId")
-                
-                # Check if already processed
-                exists = db.query(WalletLedger).filter(WalletLedger.tx_id == tx_id).first()
-                if exists:
-                    continue
-                
-                print(f"💰 Incoming Deposit Detected: {amount} QUBIC from {source_id[:8]}...")
-                
-                # Credit the Primary User (assuming single user for now)
-                # In multi-user, we'd need a mapping or Memo
-                user = db.query(User).first()
-                if user:
-                    # Find or create wallet
-                    wallet = db.query(WalletAccount).filter(WalletAccount.user_id == user.id).first()
-                    if wallet:
-                        from decimal import Decimal
-                        credit_balance(
-                            db, 
-                            wallet.id, 
-                            Decimal(str(amount)), 
-                            asset="QUBIC", 
-                            kind="DEPOSIT", 
-                            description=f"Deposit from {source_id}", 
-                            tx_id=tx_id
-                        )
-                        print(f"✅ Wallet Credited: +{amount} QUBIC")
+        except Exception as e:
+            print(f"❌ Deposit Listener Critical Error: {e}")
         finally:
             db.close()
 
